@@ -73,6 +73,7 @@ function createSignedToken(payload) {
 
 function verifySignedToken(token) {
     try {
+        if (!token || typeof token !== 'string') return null;
         const [data, signature] = token.split('.');
         if (!data || !signature) return null;
         const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
@@ -303,7 +304,7 @@ app.get('/api/auth/verify-account', (req, res) => {
     `);
 });
 
-// Send 6-Digit Passcode (Returns stateless signed token)
+// Send 6-Digit Passcode (Returns stateless signed challenge token)
 app.post('/api/auth/send-passcode', async (req, res) => {
     const { email } = req.body;
     if (!validateEmail(email)) {
@@ -338,35 +339,6 @@ app.post('/api/auth/send-passcode', async (req, res) => {
             `Your 6-digit login passcode is: ${passcode}. It expires in 10 minutes.`,
             `<div style="font-family:sans-serif;padding:20px;max-width:450px;border:1px solid #e1e4e8;border-radius:6px;">
                 <h3 style="color:#0070ad;">Travel Expense Splitter</h3>
-                <p>Hello ${user.firstName},</p>
-                <p>Your 6-digit login passcode is:</p>
-                <div style="font-size:28px;letter-spacing:6px;text-align:center;font-weight:bold;background:#f2f4f8;padding:12px;border-radius:4px;margin:15px 0;">
-                    ${passcode}
-                </div>
-                <p style="font-size:0.85rem;color:#777;">Expires in 10 minutes.</p>
-            </div>`
-        );
-        // Send challengeToken back to the browser client
-        res.json({ message: 'Passcode sent to your email inbox!', challengeToken });
-    } catch (err) {
-        res.status(500).json({ error: 'Failed to send passcode email.' });
-    }
-});
-
-    // Store signed token in session cookie (10 minutes expiry)
-    req.session.loginChallenge = createSignedToken({
-        email: cleanEmail,
-        code: passcode,
-        expires: Date.now() + 10 * 60 * 1000
-    });
-
-    try {
-        await sendMail(
-            cleanEmail,
-            `Your Login Passcode: ${passcode}`,
-            `Your 6-digit login passcode is: ${passcode}. It expires in 10 minutes.`,
-            `<div style="font-family:sans-serif;padding:20px;max-width:450px;border:1px solid #e1e4e8;border-radius:6px;">
-                <h3 style="color:#0070ad;">Travel Expense Splitter</h3>
                 <p>Hello${user?.firstName ? ' ' + user.firstName : ''},</p>
                 <p>Your 6-digit login passcode is:</p>
                 <div style="font-size:28px;letter-spacing:6px;text-align:center;font-weight:bold;background:#f2f4f8;padding:12px;border-radius:4px;margin:15px 0;">
@@ -375,23 +347,22 @@ app.post('/api/auth/send-passcode', async (req, res) => {
                 <p style="font-size:0.85rem;color:#777;">Expires in 10 minutes.</p>
             </div>`
         );
-        res.json({ message: 'Passcode sent to your email inbox!' });
+        res.json({ message: 'Passcode sent to your email inbox!', challengeToken });
     } catch (err) {
         res.status(500).json({ error: 'Failed to send passcode email.' });
     }
 });
 
-// Verify Passcode & Login using the challenge token
+// Verify Passcode & Login using challenge token
 app.post('/api/auth/verify-passcode', (req, res) => {
     const { email, passcode, challengeToken } = req.body;
     const cleanEmail = (email || '').trim().toLowerCase();
 
-    const tokenToVerify = challengeToken || (req.session && req.session.loginChallenge);
-    if (!tokenToVerify) {
+    if (!challengeToken) {
         return res.status(400).json({ error: 'Login session expired. Please request a new passcode.' });
     }
 
-    const payload = verifySignedToken(tokenToVerify);
+    const payload = verifySignedToken(challengeToken);
     if (!payload || payload.email !== cleanEmail || payload.code !== (passcode || '').trim()) {
         return res.status(400).json({ error: 'Invalid or expired 6-digit passcode.' });
     }
@@ -413,6 +384,18 @@ app.post('/api/auth/verify-passcode', (req, res) => {
         isAdmin: user.email.toLowerCase() === ADMIN_EMAIL 
     };
     res.json({ success: true, user: req.session.user });
+});
+
+app.get('/api/auth/me', (req, res) => {
+    res.json({ 
+        user: req.session ? req.session.user : null,
+        adminEmail: ADMIN_EMAIL
+    });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+    req.session = null;
+    res.json({ success: true });
 });
 
 // ================= TRIPS & EXPENSES (With 3-Group Limit) =================
@@ -632,6 +615,7 @@ app.delete('/api/admin/users/:email', requireAdmin, (req, res) => {
     res.status(404).json({ error: 'User not found.' });
 });
 
+// Automated Inactivity Lifecycle Job (Declared ASYNC)
 async function executeInactivityJob() {
     const db = loadData();
     const now = Date.now();
@@ -641,32 +625,36 @@ async function executeInactivityJob() {
     const warned = [];
     const deleted = [];
 
-    for (const email of Object.keys(db.users || {})) {
-        if (email === ADMIN_EMAIL) continue;
+    const emails = Object.keys(db.users || {});
+    for (const email of emails) {
+        if (email === ADMIN_EMAIL) continue; // Protect admin
         const user = db.users[email];
         const lastActive = user.lastActiveAt ? new Date(user.lastActiveAt).getTime() : new Date(user.createdAt).getTime();
         const diff = now - lastActive;
 
+        // Condition 1: > 2 Months Inactive (Delete User)
         if (diff >= TWO_MONTHS_MS) {
             delete db.users[email];
             Object.values(db.trips || {}).forEach(trip => {
                 trip.members = trip.members.filter(m => m.email.toLowerCase() !== email.toLowerCase());
             });
             deleted.push(email);
-        } else if (diff >= ONE_MONTH_MS && !user.inactivityWarningSent) {
+        }
+        // Condition 2: > 1 Month Inactive (Send warning email once)
+        else if (diff >= ONE_MONTH_MS && !user.inactivityWarningSent) {
             user.inactivityWarningSent = true;
             warned.push(email);
 
             await sendMail(
                 email,
                 'Important: Inactive Account Notice - Travel Expense Tracker',
-                `Hello ${user.firstName},\n\nWe noticed you have not used your Travel Expense Tracker account for over 30 days. To free up resources, inactive accounts are automatically deleted after 60 days of inactivity.\n\nYour account will be deleted in 1 month if no activity is recorded. Simply log in to keep your account active!`,
+                `Hello ${user.firstName},\n\nWe noticed you have not used your Travel Expense Tracker account for over 30 days. Inactive accounts are deleted after 60 days of inactivity.\n\nYour account will be deleted in 1 month if no activity is recorded. Simply log in to keep your account active!`,
                 `<div style="font-family:sans-serif;padding:20px;border:1px solid #e1e4e8;border-radius:6px;max-width:500px;">
                     <h3 style="color:#d93025;">Inactive Account Notice</h3>
                     <p>Hello ${user.firstName},</p>
                     <p>You have not accessed your Travel Expense Tracker account for more than 30 days.</p>
                     <p style="color:#b06000;font-weight:bold;">Your account is scheduled for deletion in 30 days due to inactivity.</p>
-                    <p>To keep your account and travel records active, simply sign in before that date.</p>
+                    <p>To keep your account and records active, simply log in before that date.</p>
                 </div>`
             );
         }
