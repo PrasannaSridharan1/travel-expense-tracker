@@ -39,11 +39,12 @@
             <h2>✈️ Travel Group Expense Pro</h2>
             <div id="userInfo" style="display: none; align-items: center; gap: 10px;">
                 <span>Logged in: <strong id="userName"></strong> (<span id="userEmail"></span>)</span>
+                <a id="adminLink" href="/admin.html" style="display: none; background: #343a40; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 0.85rem; font-weight: bold;">🛡️ Admin</a>
                 <button onclick="logout()" style="background: #6c757d;">Sign Out</button>
             </div>
         </div>
 
-        <!-- AUTH MODAL: ANY EMAIL PASSCODE / SIGN UP -->
+        <!-- AUTH MODAL -->
         <div id="authModal" class="modal" style="display: none;">
             <div class="modal-content">
                 <div style="display: flex; margin-bottom: 20px;">
@@ -54,11 +55,11 @@
                 <!-- Sign In -->
                 <div id="loginSection">
                     <h3 style="margin-top:0;">Sign In</h3>
-                    <p style="font-size: 0.85rem; color: #666;">Enter your registered email address and press <strong>Enter</strong> to receive your 6-digit passcode.</p>
+                    <p style="font-size: 0.85rem; color: #666;">Enter your registered email and press <strong>Enter</strong> to receive your 6-digit passcode.</p>
 
                     <div id="loginStepEmail">
                         <label>Email Address:</label>
-                        <input type="email" id="loginEmail" placeholder="name@example.com" onkeydown="handleEmailEnter(event)" required autofocus>
+                        <input type="email" id="loginEmail" placeholder="yourname@domain.com" onkeydown="handleEmailEnter(event)" required autofocus>
                         <button onclick="requestPasscode()" style="width: 100%; margin-top: 15px;">Get 6-Digit Passcode (Press Enter)</button>
                     </div>
 
@@ -82,29 +83,8 @@
                         <label style="margin-top: 8px;">Last Name (Alphabets Only):</label>
                         <input type="text" id="regLastName" pattern="[A-Za-z\s]+" title="Only alphabets and spaces allowed" placeholder="Sridhar" required>
 
-                        <label style="margin-top: 8px;">Email Address (Any valid email):</label>
+                        <label style="margin-top: 8px;">Email Address:</label>
                         <input type="email" id="regEmail" placeholder="yourname@domain.com" required>
-
-                        <button type="submit" style="width: 100%; margin-top: 15px; background: var(--success);">Send Verification Link</button>
-                    </form>
-                </div>
-
-                <div id="authStatus" style="margin-top: 15px; font-size: 0.88rem;"></div>
-            </div>
-        </div>
-
-                <!-- Create Account -->
-                <div id="registerSection" style="display: none;">
-                    <h3 style="margin-top:0;">Create Account</h3>
-                    <form onsubmit="handleRegister(event)">
-                        <label>First Name (Alphabets Only):</label>
-                        <input type="text" id="regFirstName" pattern="[A-Za-z\s]+" title="Only alphabets and spaces allowed" placeholder="Prasanna" required>
-
-                        <label style="margin-top: 8px;">Last Name (Alphabets Only):</label>
-                        <input type="text" id="regLastName" pattern="[A-Za-z\s]+" title="Only alphabets and spaces allowed" placeholder="Sridhar" required>
-
-                        <label style="margin-top: 8px;">Gmail ID:</label>
-                        <input type="email" id="regEmail" placeholder="yourname@gmail.com" required>
 
                         <button type="submit" style="width: 100%; margin-top: 15px; background: var(--success);">Send Verification Link</button>
                     </form>
@@ -284,7 +264,7 @@
                 return;
             }
 
-            status.innerHTML = 'Sending verification link to Gmail...';
+            status.innerHTML = 'Sending verification link to your email...';
             const res = await fetch('/api/auth/register', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -306,32 +286,34 @@
             }
         }
 
-        async function requestPasscode() {
-            const email = document.getElementById('loginEmail').value.trim();
-            const status = document.getElementById('authStatus');
-            if (!email) {
-                status.innerHTML = '<span style="color:red;">Please enter your Gmail address.</span>';
-                return;
-            }
-            status.innerHTML = 'Sending 6-digit passcode...';
+        let currentLoginChallenge = null;
 
-            const res = await fetch('/api/auth/send-passcode', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email })
-            });
-            const data = await res.json();
+async function requestPasscode() {
+    const email = document.getElementById('loginEmail').value.trim();
+    const status = document.getElementById('authStatus');
+    if (!email) {
+        status.innerHTML = '<span style="color:red;">Please enter your email address.</span>';
+        return;
+    }
+    status.innerHTML = 'Sending 6-digit passcode...';
 
-            if (res.ok) {
-                document.getElementById('loginStepEmail').style.display = 'none';
-                document.getElementById('loginStepCode').style.display = 'block';
-                status.innerHTML = `<span style="color:green;font-weight:bold;">${data.message}</span>`;
-                document.getElementById('loginPasscode').focus();
-            } else {
-                status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
-            }
-        }
+    const res = await fetch('/api/auth/send-passcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+    });
+    const data = await res.json();
 
+    if (res.ok) {
+        currentLoginChallenge = data.challengeToken; // Save token for verification step
+        document.getElementById('loginStepEmail').style.display = 'none';
+        document.getElementById('loginStepCode').style.display = 'block';
+        status.innerHTML = `<span style="color:green;font-weight:bold;">${data.message}</span>`;
+        document.getElementById('loginPasscode').focus();
+    } else {
+        status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
+    }
+}
         function handlePasscodeEnter(e) {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -345,32 +327,44 @@
             document.getElementById('authStatus').innerHTML = '';
         }
 
-        async function verifyPasscode() {
-            const email = document.getElementById('loginEmail').value.trim();
-            const passcode = document.getElementById('loginPasscode').value.trim();
-            const status = document.getElementById('authStatus');
+       async function verifyPasscode() {
+    const email = document.getElementById('loginEmail').value.trim();
+    const passcode = document.getElementById('loginPasscode').value.trim();
+    const status = document.getElementById('authStatus');
 
-            status.innerHTML = 'Verifying passcode...';
-            const res = await fetch('/api/auth/verify-passcode', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email, passcode })
-            });
-            const data = await res.json();
+    if (!passcode) {
+        status.innerHTML = '<span style="color:red;">Please enter the 6-digit passcode.</span>';
+        return;
+    }
 
-            if (res.ok) {
-                currentUser = data.user;
-                document.getElementById('authModal').style.display = 'none';
-                renderApp();
-            } else {
-                status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
-            }
-        }
+    status.innerHTML = 'Verifying passcode...';
+    const res = await fetch('/api/auth/verify-passcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+            email, 
+            passcode,
+            challengeToken: currentLoginChallenge 
+        })
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+        currentUser = data.user;
+        document.getElementById('authModal').style.display = 'none';
+        renderApp();
+    } else {
+        status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
+    }
+}
 
         async function renderApp() {
             document.getElementById('userInfo').style.display = 'flex';
             document.getElementById('userName').innerText = currentUser.name;
             document.getElementById('userEmail').innerText = currentUser.email;
+            if (currentUser.isAdmin) {
+                document.getElementById('adminLink').style.display = 'inline-block';
+            }
             document.getElementById('appBody').style.display = 'block';
             await handleInviteJoin();
             loadTrips();
@@ -423,6 +417,10 @@
                 body: JSON.stringify({ name })
             });
             const newTrip = await res.json();
+            if (!res.ok) {
+                alert(newTrip.error || 'Failed to create trip');
+                return;
+            }
             document.getElementById('newTripName').value = '';
             activeTripId = newTrip.id;
             loadTrips();
