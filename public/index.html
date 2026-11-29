@@ -286,32 +286,34 @@
             }
         }
 
-        async function requestPasscode() {
-            const email = document.getElementById('loginEmail').value.trim();
-            const status = document.getElementById('authStatus');
-            if (!email) {
-                status.innerHTML = '<span style="color:red;">Please enter your email address.</span>';
-                return;
-            }
-            status.innerHTML = 'Sending 6-digit passcode...';
+        let currentLoginChallenge = null;
 
-            const res = await fetch('/api/auth/send-passcode', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email })
-            });
-            const data = await res.json();
+async function requestPasscode() {
+    const email = document.getElementById('loginEmail').value.trim();
+    const status = document.getElementById('authStatus');
+    if (!email) {
+        status.innerHTML = '<span style="color:red;">Please enter your email address.</span>';
+        return;
+    }
+    status.innerHTML = 'Sending 6-digit passcode...';
 
-            if (res.ok) {
-                document.getElementById('loginStepEmail').style.display = 'none';
-                document.getElementById('loginStepCode').style.display = 'block';
-                status.innerHTML = `<span style="color:green;font-weight:bold;">${data.message}</span>`;
-                document.getElementById('loginPasscode').focus();
-            } else {
-                status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
-            }
-        }
+    const res = await fetch('/api/auth/send-passcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+    });
+    const data = await res.json();
 
+    if (res.ok) {
+        currentLoginChallenge = data.challengeToken; // Save token for verification step
+        document.getElementById('loginStepEmail').style.display = 'none';
+        document.getElementById('loginStepCode').style.display = 'block';
+        status.innerHTML = `<span style="color:green;font-weight:bold;">${data.message}</span>`;
+        document.getElementById('loginPasscode').focus();
+    } else {
+        status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
+    }
+}
         function handlePasscodeEnter(e) {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -325,27 +327,36 @@
             document.getElementById('authStatus').innerHTML = '';
         }
 
-        async function verifyPasscode() {
-            const email = document.getElementById('loginEmail').value.trim();
-            const passcode = document.getElementById('loginPasscode').value.trim();
-            const status = document.getElementById('authStatus');
+       async function verifyPasscode() {
+    const email = document.getElementById('loginEmail').value.trim();
+    const passcode = document.getElementById('loginPasscode').value.trim();
+    const status = document.getElementById('authStatus');
 
-            status.innerHTML = 'Verifying passcode...';
-            const res = await fetch('/api/auth/verify-passcode', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email, passcode })
-            });
-            const data = await res.json();
+    if (!passcode) {
+        status.innerHTML = '<span style="color:red;">Please enter the 6-digit passcode.</span>';
+        return;
+    }
 
-            if (res.ok) {
-                currentUser = data.user;
-                document.getElementById('authModal').style.display = 'none';
-                renderApp();
-            } else {
-                status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
-            }
-        }
+    status.innerHTML = 'Verifying passcode...';
+    const res = await fetch('/api/auth/verify-passcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+            email, 
+            passcode,
+            challengeToken: currentLoginChallenge 
+        })
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+        currentUser = data.user;
+        document.getElementById('authModal').style.display = 'none';
+        renderApp();
+    } else {
+        status.innerHTML = `<span style="color:red;font-weight:bold;">${data.error}</span>`;
+    }
+}
 
         async function renderApp() {
             document.getElementById('userInfo').style.display = 'flex';

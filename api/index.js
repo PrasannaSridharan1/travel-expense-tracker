@@ -6,6 +6,7 @@ const cookieSession = require('cookie-session');
 const nodemailer = require('nodemailer');
 
 const app = express();
+app.set('trust proxy', 1); // Crucial for Vercel HTTPS reverse proxy
 
 const IS_VERCEL = process.env.VERCEL === '1';
 const DB_FILE = IS_VERCEL 
@@ -302,7 +303,7 @@ app.get('/api/auth/verify-account', (req, res) => {
     `);
 });
 
-// Send 6-Digit Passcode (Session-based stateless token)
+// Send 6-Digit Passcode (Returns stateless signed token)
 app.post('/api/auth/send-passcode', async (req, res) => {
     const { email } = req.body;
     if (!validateEmail(email)) {
@@ -313,7 +314,44 @@ app.post('/api/auth/send-passcode', async (req, res) => {
     const db = loadData();
     const user = (db.users || {})[cleanEmail];
 
+    if (!user) {
+        return res.status(404).json({ error: 'No account registered with this email. Please register first.' });
+    }
+
+    if (!user.isVerified) {
+        return res.status(403).json({ error: 'Your account is not verified yet. Please check your inbox for the activation link.' });
+    }
+
     const passcode = Math.floor(100000 + Math.random() * 900000).toString();
+
+    // Create a stateless signed token valid for 10 minutes
+    const challengeToken = createSignedToken({
+        email: cleanEmail,
+        code: passcode,
+        expires: Date.now() + 10 * 60 * 1000
+    });
+
+    try {
+        await sendMail(
+            cleanEmail,
+            `Your Login Passcode: ${passcode}`,
+            `Your 6-digit login passcode is: ${passcode}. It expires in 10 minutes.`,
+            `<div style="font-family:sans-serif;padding:20px;max-width:450px;border:1px solid #e1e4e8;border-radius:6px;">
+                <h3 style="color:#0070ad;">Travel Expense Splitter</h3>
+                <p>Hello ${user.firstName},</p>
+                <p>Your 6-digit login passcode is:</p>
+                <div style="font-size:28px;letter-spacing:6px;text-align:center;font-weight:bold;background:#f2f4f8;padding:12px;border-radius:4px;margin:15px 0;">
+                    ${passcode}
+                </div>
+                <p style="font-size:0.85rem;color:#777;">Expires in 10 minutes.</p>
+            </div>`
+        );
+        // Send challengeToken back to the browser client
+        res.json({ message: 'Passcode sent to your email inbox!', challengeToken });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to send passcode email.' });
+    }
+});
 
     // Store signed token in session cookie (10 minutes expiry)
     req.session.loginChallenge = createSignedToken({
@@ -343,22 +381,20 @@ app.post('/api/auth/send-passcode', async (req, res) => {
     }
 });
 
-// Verify Passcode & Login
+// Verify Passcode & Login using the challenge token
 app.post('/api/auth/verify-passcode', (req, res) => {
-    const { email, passcode } = req.body;
+    const { email, passcode, challengeToken } = req.body;
     const cleanEmail = (email || '').trim().toLowerCase();
 
-    const challenge = req.session.loginChallenge;
-    if (!challenge) {
-        return res.status(400).json({ error: 'No active login session. Please request a new passcode.' });
+    const tokenToVerify = challengeToken || (req.session && req.session.loginChallenge);
+    if (!tokenToVerify) {
+        return res.status(400).json({ error: 'Login session expired. Please request a new passcode.' });
     }
 
-    const payload = verifySignedToken(challenge);
+    const payload = verifySignedToken(tokenToVerify);
     if (!payload || payload.email !== cleanEmail || payload.code !== (passcode || '').trim()) {
         return res.status(400).json({ error: 'Invalid or expired 6-digit passcode.' });
     }
-
-    req.session.loginChallenge = null;
 
     const db = loadData();
     touchUserActivity(cleanEmail);
@@ -377,18 +413,6 @@ app.post('/api/auth/verify-passcode', (req, res) => {
         isAdmin: user.email.toLowerCase() === ADMIN_EMAIL 
     };
     res.json({ success: true, user: req.session.user });
-});
-
-app.get('/api/auth/me', (req, res) => {
-    res.json({ 
-        user: req.session ? req.session.user : null,
-        adminEmail: ADMIN_EMAIL
-    });
-});
-
-app.post('/api/auth/logout', (req, res) => {
-    req.session = null;
-    res.json({ success: true });
 });
 
 // ================= TRIPS & EXPENSES (With 3-Group Limit) =================
