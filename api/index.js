@@ -7,21 +7,21 @@ const nodemailer = require('nodemailer');
 
 const app = express();
 
-// On Vercel serverless, only /tmp is writable
 const IS_VERCEL = process.env.VERCEL === '1';
 const DB_FILE = IS_VERCEL 
     ? path.join('/tmp', 'database.json') 
     : path.join(__dirname, '..', 'database.json');
 
-const GMAIL_USER = process.env.GMAIL_USER || '';
-const GMAIL_PASS = process.env.GMAIL_PASS || '';
+const SMTP_USER = process.env.SMTP_USER || process.env.GMAIL_USER || '';
+const SMTP_PASS = process.env.SMTP_PASS || process.env.GMAIL_PASS || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
+// Mailer configuration - works with Gmail SMTP or any standard SMTP host
 const transporter = nodemailer.createTransport({
-    service: 'gmail',
+    service: 'gmail', // Default service; can be configured with custom host/port if needed
     auth: {
-        user: GMAIL_USER,
-        pass: GMAIL_PASS
+        user: SMTP_USER,
+        pass: SMTP_PASS
     }
 });
 
@@ -32,11 +32,11 @@ app.use(cookieSession({
     name: 'session',
     keys: [SESSION_SECRET],
     maxAge: 30 * 24 * 60 * 60 * 1000,
-    secure: IS_VERCEL, // True in production HTTPS
+    secure: IS_VERCEL,
     sameSite: 'lax'
 }));
 
-// --- PERSISTENCE HELPERS ---
+// --- PERSISTENCE ---
 function loadData() {
     try {
         if (!fs.existsSync(DB_FILE)) {
@@ -61,7 +61,8 @@ function saveData(data) {
 // --- VALIDATION HELPERS ---
 const NAME_REGEX = /^[A-Za-z\s]{2,50}$/;
 const AMOUNT_REGEX = /^\d+(\.\d{1,2})?$/;
-const GMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@gmail\.com$/;
+// Standard universal email regex supporting all TLDs and providers
+const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
 function validateName(name) {
     return typeof name === 'string' && NAME_REGEX.test(name.trim());
@@ -74,8 +75,8 @@ function validateAmount(amount) {
     return !isNaN(num) && num > 0 && num <= 10000000;
 }
 
-function validateGmail(email) {
-    return typeof email === 'string' && GMAIL_REGEX.test(email.trim().toLowerCase());
+function validateEmail(email) {
+    return typeof email === 'string' && EMAIL_REGEX.test(email.trim().toLowerCase());
 }
 
 function getBaseUrl(req) {
@@ -93,17 +94,17 @@ function requireAuth(req, res, next) {
 }
 
 async function sendMail(to, subject, text, html) {
-    if (!GMAIL_USER || !GMAIL_PASS) {
+    if (!SMTP_USER || !SMTP_PASS) {
         console.log(`\n======================================================`);
-        console.log(`[DEV MODE - GMAIL CREDENTIALS NOT CONFIGURED]`);
+        console.log(`[LOCAL DEV MODE - EMAIL NOT SENT OVER NETWORK]`);
         console.log(`To: ${to}`);
         console.log(`Subject: ${subject}`);
-        console.log(`Text: ${text}`);
+        console.log(`Body: ${text}`);
         console.log(`======================================================\n`);
         return true;
     }
     return transporter.sendMail({
-        from: `"Travel Expense Splitter" <${GMAIL_USER}>`,
+        from: `"Travel Expense Splitter" <${SMTP_USER}>`,
         to,
         subject,
         text,
@@ -150,7 +151,7 @@ function calculateSettlements(balances) {
 
 // ================= AUTH API =================
 
-// Sign Up
+// Register with Any Email
 app.post('/api/auth/register', async (req, res) => {
     const { firstName, lastName, email } = req.body;
 
@@ -160,15 +161,15 @@ app.post('/api/auth/register', async (req, res) => {
     if (!validateName(lastName)) {
         return res.status(400).json({ error: 'Last name must contain only alphabets (2-50 characters).' });
     }
-    if (!validateGmail(email)) {
-        return res.status(400).json({ error: 'A valid @gmail.com address is required.' });
+    if (!validateEmail(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
     const db = loadData();
 
     if (db.users[cleanEmail] && db.users[cleanEmail].isVerified) {
-        return res.status(400).json({ error: 'An account with this Gmail already exists. Please log in.' });
+        return res.status(400).json({ error: 'An account with this email already exists. Please sign in.' });
     }
 
     const token = crypto.randomBytes(24).toString('hex');
@@ -189,25 +190,25 @@ app.post('/api/auth/register', async (req, res) => {
     try {
         await sendMail(
             cleanEmail,
-            'Verify your Gmail - Travel Expense Tracker',
+            'Verify your Email - Travel Expense Tracker',
             `Click the link to verify your account: ${verifyUrl}`,
             `<div style="font-family:sans-serif;padding:20px;max-width:500px;border:1px solid #e1e4e8;border-radius:6px;">
                 <h2 style="color:#0070ad;">Travel Expense Splitter</h2>
                 <p>Hello ${firstName},</p>
-                <p>Thank you for signing up. Please verify your Gmail account to start managing expenses:</p>
+                <p>Thank you for signing up. Please verify your email address to activate your account:</p>
                 <p style="margin:20px 0;">
-                    <a href="${verifyUrl}" style="background:#0070ad;color:white;padding:10px 18px;text-decoration:none;border-radius:4px;font-weight:bold;display:inline-block;">Verify Gmail Account</a>
+                    <a href="${verifyUrl}" style="background:#0070ad;color:white;padding:10px 18px;text-decoration:none;border-radius:4px;font-weight:bold;display:inline-block;">Verify Email Address</a>
                 </p>
                 <p style="font-size:0.85rem;color:#666;">Or copy this link: ${verifyUrl}</p>
             </div>`
         );
-        res.json({ message: 'Verification link sent to your Gmail inbox. Please verify before signing in.' });
+        res.json({ message: 'Verification link sent! Please check your email inbox to verify your account.' });
     } catch (err) {
-        res.status(500).json({ error: 'Unable to send email. Check your Gmail configuration.' });
+        res.status(500).json({ error: 'Failed to send verification email. Please check server mailer settings.' });
     }
 });
 
-// Verification Link Callback
+// Verification Callback
 app.get('/api/auth/verify-account', (req, res) => {
     const { token } = req.query;
     if (!token) return res.status(400).send('Invalid verification token');
@@ -230,7 +231,7 @@ app.get('/api/auth/verify-account', (req, res) => {
 
     res.send(`
         <div style="font-family:sans-serif;text-align:center;padding:50px;">
-            <h2 style="color:#28a745;">Gmail Verified Successfully!</h2>
+            <h2 style="color:#28a745;">Email Verified Successfully!</h2>
             <p>Your account (<strong>${userEmail}</strong>) is now active.</p>
             <p>You can now return to the app and sign in using your 6-digit passcode.</p>
             <br>
@@ -239,11 +240,11 @@ app.get('/api/auth/verify-account', (req, res) => {
     `);
 });
 
-// Send 6-Digit Passcode
+// Send 6-Digit Passcode to Any Verified Email
 app.post('/api/auth/send-passcode', async (req, res) => {
     const { email } = req.body;
-    if (!validateGmail(email)) {
-        return res.status(400).json({ error: 'Please enter a valid Gmail address.' });
+    if (!validateEmail(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
@@ -251,7 +252,7 @@ app.post('/api/auth/send-passcode', async (req, res) => {
     const user = db.users[cleanEmail];
 
     if (!user) {
-        return res.status(404).json({ error: 'No account registered with this Gmail. Please sign up first.' });
+        return res.status(404).json({ error: 'No account registered with this email. Please create an account first.' });
     }
 
     if (!user.isVerified) {
@@ -281,7 +282,7 @@ app.post('/api/auth/send-passcode', async (req, res) => {
                 <p style="font-size:0.85rem;color:#777;">Expires in 10 minutes.</p>
             </div>`
         );
-        res.json({ message: 'Passcode sent to your Gmail inbox!' });
+        res.json({ message: 'Passcode sent to your email inbox!' });
     } catch (err) {
         res.status(500).json({ error: 'Failed to send passcode email.' });
     }
@@ -400,7 +401,6 @@ app.post('/api/trips/:id/expenses', requireAuth, (req, res) => {
     const trip = (db.trips || {})[req.params.id];
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
 
-    // Validate splits match sum
     const totalSplit = Object.values(splits).reduce((a, b) => a + parseFloat(b || 0), 0);
     if (Math.abs(totalSplit - numAmount) > 0.05) {
         return res.status(400).json({ error: 'Sum of splits must equal the total expense amount.' });
@@ -468,7 +468,6 @@ app.get('/api/trips/:id/export', requireAuth, (req, res) => {
     res.send(csvContent);
 });
 
-// Local development server listener
 if (process.env.NODE_ENV !== 'production' && !IS_VERCEL) {
     const PORT = process.env.PORT || 3000;
     app.listen(PORT, () => {
@@ -476,5 +475,4 @@ if (process.env.NODE_ENV !== 'production' && !IS_VERCEL) {
     });
 }
 
-// Export for Vercel Serverless
 module.exports = app;

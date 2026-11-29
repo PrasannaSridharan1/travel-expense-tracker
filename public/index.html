@@ -43,7 +43,7 @@
             </div>
         </div>
 
-        <!-- AUTH MODAL -->
+        <!-- AUTH MODAL: ANY EMAIL PASSCODE / SIGN UP -->
         <div id="authModal" class="modal" style="display: none;">
             <div class="modal-content">
                 <div style="display: flex; margin-bottom: 20px;">
@@ -53,12 +53,12 @@
 
                 <!-- Sign In -->
                 <div id="loginSection">
-                    <h3 style="margin-top:0;">Sign In with Gmail</h3>
-                    <p style="font-size: 0.85rem; color: #666;">Enter your registered Gmail and press <strong>Enter</strong> to receive your 6-digit passcode.</p>
+                    <h3 style="margin-top:0;">Sign In</h3>
+                    <p style="font-size: 0.85rem; color: #666;">Enter your registered email address and press <strong>Enter</strong> to receive your 6-digit passcode.</p>
 
                     <div id="loginStepEmail">
-                        <label>Gmail ID:</label>
-                        <input type="email" id="loginEmail" placeholder="yourname@gmail.com" onkeydown="handleEmailEnter(event)" required autofocus>
+                        <label>Email Address:</label>
+                        <input type="email" id="loginEmail" placeholder="name@example.com" onkeydown="handleEmailEnter(event)" required autofocus>
                         <button onclick="requestPasscode()" style="width: 100%; margin-top: 15px;">Get 6-Digit Passcode (Press Enter)</button>
                     </div>
 
@@ -71,6 +71,27 @@
                         <button onclick="backToLoginEmail()" style="width: 100%; margin-top: 8px; background: #6c757d;">Change Email</button>
                     </div>
                 </div>
+
+                <!-- Create Account -->
+                <div id="registerSection" style="display: none;">
+                    <h3 style="margin-top:0;">Create Account</h3>
+                    <form onsubmit="handleRegister(event)">
+                        <label>First Name (Alphabets Only):</label>
+                        <input type="text" id="regFirstName" pattern="[A-Za-z\s]+" title="Only alphabets and spaces allowed" placeholder="Prasanna" required>
+
+                        <label style="margin-top: 8px;">Last Name (Alphabets Only):</label>
+                        <input type="text" id="regLastName" pattern="[A-Za-z\s]+" title="Only alphabets and spaces allowed" placeholder="Sridhar" required>
+
+                        <label style="margin-top: 8px;">Email Address (Any valid email):</label>
+                        <input type="email" id="regEmail" placeholder="yourname@domain.com" required>
+
+                        <button type="submit" style="width: 100%; margin-top: 15px; background: var(--success);">Send Verification Link</button>
+                    </form>
+                </div>
+
+                <div id="authStatus" style="margin-top: 15px; font-size: 0.88rem;"></div>
+            </div>
+        </div>
 
                 <!-- Create Account -->
                 <div id="registerSection" style="display: none;">
