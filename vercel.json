@@ -6,8 +6,18 @@
       "destination": "/api/index.js"
     },
     {
+      "source": "/admin",
+      "destination": "/public/admin.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/public/$1"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/admin/run-cleanup",
+      "schedule": "0 0 * * *"
     }
   ]
 }

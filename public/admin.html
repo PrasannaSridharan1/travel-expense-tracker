@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Dashboard - Travel Expense Tracker</title>
+    <style>
+        :root { --primary: #0070ad; --bg: #f3f5f8; --card: #fff; --danger: #dc3545; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); margin: 0; padding: 25px; color: #333; }
+        .container { max-width: 1100px; margin: auto; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 25px; }
+        .card { background: var(--card); border-radius: 8px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); margin-bottom: 20px; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px; }
+        .stat-box { background: #e8f4fd; border-radius: 6px; padding: 15px; border-left: 4px solid var(--primary); }
+        .stat-box h4 { margin: 0; font-size: 0.85rem; color: #555; }
+        .stat-box .val { font-size: 1.6rem; font-weight: bold; margin-top: 5px; color: #111; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 0.9rem; }
+        th, td { border: 1px solid #e1e4e8; padding: 10px; text-align: left; }
+        th { background: #f8f9fa; }
+        button { background: var(--primary); color: white; border: none; padding: 8px 14px; border-radius: 4px; font-weight: 600; cursor: pointer; }
+        button:hover { opacity: 0.9; }
+        button.btn-danger { background: var(--danger); font-size: 0.8rem; padding: 4px 8px; }
+        .badge { display: inline-block; padding: 3px 8px; border-radius: 12px; font-size: 0.75rem; font-weight: bold; }
+        .badge-green { background: #d4edda; color: #155724; }
+        .badge-yellow { background: #fff3cd; color: #856404; }
+        .badge-red { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h2>🛡️ Admin Management Portal</h2>
+            <div>
+                <a href="/" style="margin-right: 15px; text-decoration: none; color: var(--primary); font-weight: bold;">← Back to App</a>
+                <button onclick="runCleanup()" style="background: #6c757d;">⚡ Trigger Inactivity Cleanup</button>
+            </div>
+        </div>
+
+        <div class="stats-grid">
+            <div class="stat-box">
+                <h4>ACTIVE VERIFIED USERS</h4>
+                <div class="val" id="statVerified">0 / 15</div>
+            </div>
+            <div class="stat-box">
+                <h4>MAX GROUPS PER USER</h4>
+                <div class="val">3 Groups</div>
+            </div>
+            <div class="stat-box">
+                <h4>TOTAL REGISTERED</h4>
+                <div class="val" id="statTotal">0</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>Registered User Accounts</h3>
+            <div style="overflow-x: auto;">
+                <table id="userTable">
+                    <thead>
+                        <tr>
+                            <th>User Name</th>
+                            <th>Email Address</th>
+                            <th>Status</th>
+                            <th>Trips Created (Max 3)</th>
+                            <th>Last Active</th>
+                            <th>Inactivity State</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr><td colspan="7" style="text-align: center;">Loading user records...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function fetchAdminData() {
+            try {
+                const res = await fetch('/api/admin/users');
+                if (res.status === 403 || res.status === 401) {
+                    alert('Access denied. You must be signed in with the Admin Email account.');
+                    window.location.href = '/';
+                    return;
+                }
+                const data = await res.json();
+                document.getElementById('statVerified').innerText = `${data.verifiedUsers} / ${data.maxUsers}`;
+                document.getElementById('statTotal').innerText = data.totalUsers;
+
+                const tbody = document.querySelector('#userTable tbody');
+                if (data.users.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="7" style="text-align: center;">No registered users found.</td></tr>';
+                    return;
+                }
+
+                tbody.innerHTML = data.users.map(u => {
+                    let stateBadge = '<span class="badge badge-green">Active</span>';
+                    if (u.inactiveDays >= 60) {
+                        stateBadge = '<span class="badge badge-red">Pending Deletion (&gt;60d)</span>';
+                    } else if (u.inactiveDays >= 30) {
+                        stateBadge = '<span class="badge badge-yellow">Warned (&gt;30d)</span>';
+                    }
+
+                    return `
+                        <tr>
+                            <td><strong>${u.name}</strong></td>
+                            <td>${u.email}</td>
+                            <td>${u.isVerified ? '<span class="badge badge-green">Verified</span>' : '<span class="badge badge-yellow">Unverified</span>'}</td>
+                            <td><strong>${u.tripsCreated} / 3</strong></td>
+                            <td>${u.lastActiveAt ? u.lastActiveAt.slice(0, 10) : 'Never'} (${u.inactiveDays}d ago)</td>
+                            <td>${stateBadge}</td>
+                            <td>
+                                <button class="btn-danger" onclick="deleteUser('${u.email}')">Delete</button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        async function deleteUser(email) {
+            if (!confirm(`Are you sure you want to permanently delete user ${email}?`)) return;
+            const res = await fetch(`/api/admin/users/${encodeURIComponent(email)}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (res.ok) {
+                alert(data.message);
+                fetchAdminData();
+            } else {
+                alert(data.error || 'Failed to delete user');
+            }
+        }
+
+        async function runCleanup() {
+            const res = await fetch('/api/admin/run-cleanup');
+            const data = await res.json();
+            if (res.ok) {
+                alert(`Cleanup Complete:\n- Warned: ${data.warned.length} users\n- Deleted: ${data.deleted.length} users`);
+                fetchAdminData();
+            } else {
+                alert(data.error || 'Cleanup failed');
+            }
+        }
+
+        fetchAdminData();
+    </script>
+</body>
+</html>
