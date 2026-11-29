@@ -14,15 +14,19 @@ const DB_FILE = IS_VERCEL
 
 const SMTP_USER = process.env.SMTP_USER || process.env.GMAIL_USER || '';
 const SMTP_PASS = process.env.SMTP_PASS || process.env.GMAIL_PASS || '';
+const SMTP_HOST = process.env.SMTP_HOST || 'smtp.gmail.com';
+const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
+const SMTP_SECURE = process.env.SMTP_SECURE
+    ? process.env.SMTP_SECURE === 'true'
+    : SMTP_PORT === 465;
+const SMTP_FROM = process.env.SMTP_FROM || SMTP_USER;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
-// Mailer configuration - works with Gmail SMTP or any standard SMTP host
 const transporter = nodemailer.createTransport({
-    service: 'gmail', // Default service; can be configured with custom host/port if needed
-    auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS
-    }
+    host: SMTP_HOST,
+    port: SMTP_PORT,
+    secure: SMTP_SECURE,
+    auth: SMTP_USER && SMTP_PASS ? { user: SMTP_USER, pass: SMTP_PASS } : undefined
 });
 
 app.use(express.json());
@@ -95,20 +99,27 @@ function requireAuth(req, res, next) {
 
 async function sendMail(to, subject, text, html) {
     if (!SMTP_USER || !SMTP_PASS) {
-        console.log(`\n======================================================`);
-        console.log(`[LOCAL DEV MODE - EMAIL NOT SENT OVER NETWORK]`);
-        console.log(`To: ${to}`);
-        console.log(`Subject: ${subject}`);
-        console.log(`Body: ${text}`);
-        console.log(`======================================================\n`);
-        return true;
+        const error = new Error('SMTP_USER/SMTP_PASS (or GMAIL_USER/GMAIL_PASS) must be configured to send email.');
+        error.code = 'EMAIL_NOT_CONFIGURED';
+        throw error;
     }
+
     return transporter.sendMail({
-        from: `"Travel Expense Splitter" <${SMTP_USER}>`,
+        from: SMTP_FROM.includes('<') ? SMTP_FROM : `"Travel Expense Splitter" <${SMTP_FROM}>`,
         to,
         subject,
         text,
         html
+    });
+}
+
+function respondToMailError(res, err, message) {
+    const notConfigured = err && err.code === 'EMAIL_NOT_CONFIGURED';
+    console.error('[email] Delivery failed:', err && (err.code || err.name), err && err.message);
+    return res.status(notConfigured ? 503 : 502).json({
+        error: notConfigured
+            ? 'Email delivery is not configured. Set SMTP_USER and SMTP_PASS in the server environment.'
+            : message
     });
 }
 
@@ -204,7 +215,7 @@ app.post('/api/auth/register', async (req, res) => {
         );
         res.json({ message: 'Verification link sent! Please check your email inbox to verify your account.' });
     } catch (err) {
-        res.status(500).json({ error: 'Failed to send verification email. Please check server mailer settings.' });
+        respondToMailError(res, err, 'Failed to send verification email. Please check server mailer settings.');
     }
 });
 
@@ -265,7 +276,6 @@ app.post('/api/auth/send-passcode', async (req, res) => {
         code: passcode,
         expires: Date.now() + 10 * 60 * 1000
     };
-    saveData(db);
 
     try {
         await sendMail(
@@ -282,9 +292,10 @@ app.post('/api/auth/send-passcode', async (req, res) => {
                 <p style="font-size:0.85rem;color:#777;">Expires in 10 minutes.</p>
             </div>`
         );
+        saveData(db);
         res.json({ message: 'Passcode sent to your email inbox!' });
     } catch (err) {
-        res.status(500).json({ error: 'Failed to send passcode email.' });
+        respondToMailError(res, err, 'Failed to send passcode email.');
     }
 });
 
