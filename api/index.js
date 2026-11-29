@@ -16,7 +16,7 @@ const SMTP_USER = process.env.SMTP_USER || process.env.GMAIL_USER || '';
 const SMTP_PASS = process.env.SMTP_PASS || process.env.GMAIL_PASS || '';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'prasannasit83@gmail.com').trim().toLowerCase();
 const CRON_SECRET = process.env.CRON_SECRET || 'cron-secret-key-12345';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET = process.env.SESSION_SECRET || 'production-secret-travel-splitter-2026';
 
 // Platform Limits
 const MAX_GLOBAL_USERS = 15;
@@ -45,13 +45,13 @@ app.use(cookieSession({
 function loadData() {
     try {
         if (!fs.existsSync(DB_FILE)) {
-            const initial = { users: {}, trips: {}, otps: {} };
+            const initial = { users: {}, trips: {} };
             fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2));
             return initial;
         }
         return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
     } catch (err) {
-        return { users: {}, trips: {}, otps: {} };
+        return { users: {}, trips: {} };
     }
 }
 
@@ -60,6 +60,27 @@ function saveData(data) {
         fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
     } catch (err) {
         console.error('Data write error:', err);
+    }
+}
+
+// --- STATELESS HMAC SIGNED TOKENS (For Vercel Serverless Reliability) ---
+function createSignedToken(payload) {
+    const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signature = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+    return `${data}.${signature}`;
+}
+
+function verifySignedToken(token) {
+    try {
+        const [data, signature] = token.split('.');
+        if (!data || !signature) return null;
+        const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+        if (signature !== expectedSig) return null; // Signature mismatch / tampered
+        const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+        if (Date.now() > payload.expires) return null; // Expired token
+        return payload;
+    } catch (e) {
+        return null;
     }
 }
 
@@ -172,7 +193,7 @@ function calculateSettlements(balances) {
 
 // ================= AUTH API =================
 
-// Register (Cap at 15 users)
+// Register (Cap at 15 users, stateless token)
 app.post('/api/auth/register', async (req, res) => {
     const { firstName, lastName, email } = req.body;
 
@@ -199,21 +220,14 @@ app.post('/api/auth/register', async (req, res) => {
         return res.status(400).json({ error: 'An account with this email already exists. Please sign in.' });
     }
 
-    const token = crypto.randomBytes(24).toString('hex');
-    const now = new Date().toISOString();
-
-    db.users[cleanEmail] = {
+    // Stateless token valid for 24 hours
+    const token = createSignedToken({
+        email: cleanEmail,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         name: `${firstName.trim()} ${lastName.trim()}`,
-        email: cleanEmail,
-        isVerified: false,
-        verifyToken: token,
-        createdAt: now,
-        lastActiveAt: now,
-        inactivityWarningSent: false
-    };
-    saveData(db);
+        expires: Date.now() + 24 * 60 * 60 * 1000
+    });
 
     const baseUrl = getBaseUrl(req);
     const verifyUrl = `${baseUrl}/api/auth/verify-account?token=${token}`;
@@ -239,32 +253,48 @@ app.post('/api/auth/register', async (req, res) => {
     }
 });
 
-// Verification Callback
+// Verification Callback (Works across ANY serverless container)
 app.get('/api/auth/verify-account', (req, res) => {
     const { token } = req.query;
-    if (!token) return res.status(400).send('Invalid verification token');
-
-    const db = loadData();
-    const userEmail = Object.keys(db.users || {}).find(email => db.users[email].verifyToken === token);
-
-    if (!userEmail) {
+    if (!token) {
         return res.status(400).send(`
             <div style="font-family:sans-serif;text-align:center;padding:50px;">
-                <h2 style="color:#dc3545;">Invalid or Expired Verification Link</h2>
+                <h2 style="color:#dc3545;">Invalid Verification Link</h2>
                 <p><a href="/" style="color:#0070ad;">Return to Login</a></p>
             </div>
         `);
     }
 
-    db.users[userEmail].isVerified = true;
-    db.users[userEmail].verifyToken = null;
-    db.users[userEmail].lastActiveAt = new Date().toISOString();
+    const payload = verifySignedToken(token);
+    if (!payload) {
+        return res.status(400).send(`
+            <div style="font-family:sans-serif;text-align:center;padding:50px;">
+                <h2 style="color:#dc3545;">Invalid or Expired Verification Link</h2>
+                <p>This verification link has expired (24h) or is invalid.</p>
+                <br>
+                <a href="/" style="color:#0070ad;">Return to Sign Up</a>
+            </div>
+        `);
+    }
+
+    const db = loadData();
+    db.users = db.users || {};
+    db.users[payload.email] = {
+        firstName: payload.firstName,
+        lastName: payload.lastName,
+        name: payload.name,
+        email: payload.email,
+        isVerified: true,
+        createdAt: db.users[payload.email]?.createdAt || new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+        inactivityWarningSent: false
+    };
     saveData(db);
 
     res.send(`
         <div style="font-family:sans-serif;text-align:center;padding:50px;">
-            <h2 style="color:#28a745;">Email Verified Successfully!</h2>
-            <p>Your account (<strong>${userEmail}</strong>) is active.</p>
+            <h2 style="color:#28a745;">✅ Email Verified Successfully!</h2>
+            <p>Welcome, <strong>${payload.name}</strong>! Your account is active.</p>
             <p>You can now sign in using your 6-digit passcode.</p>
             <br>
             <a href="/" style="background:#0070ad;color:white;padding:10px 20px;text-decoration:none;border-radius:4px;font-weight:bold;">Log In to Travel Expense Tracker</a>
@@ -272,7 +302,7 @@ app.get('/api/auth/verify-account', (req, res) => {
     `);
 });
 
-// Send 6-Digit Passcode
+// Send 6-Digit Passcode (Session-based stateless token)
 app.post('/api/auth/send-passcode', async (req, res) => {
     const { email } = req.body;
     if (!validateEmail(email)) {
@@ -283,21 +313,14 @@ app.post('/api/auth/send-passcode', async (req, res) => {
     const db = loadData();
     const user = (db.users || {})[cleanEmail];
 
-    if (!user) {
-        return res.status(404).json({ error: 'No account registered with this email. Please register first.' });
-    }
-
-    if (!user.isVerified) {
-        return res.status(403).json({ error: 'Your account is not verified yet. Please check your inbox for the activation link.' });
-    }
-
     const passcode = Math.floor(100000 + Math.random() * 900000).toString();
-    db.otps = db.otps || {};
-    db.otps[cleanEmail] = {
+
+    // Store signed token in session cookie (10 minutes expiry)
+    req.session.loginChallenge = createSignedToken({
+        email: cleanEmail,
         code: passcode,
         expires: Date.now() + 10 * 60 * 1000
-    };
-    saveData(db);
+    });
 
     try {
         await sendMail(
@@ -306,7 +329,7 @@ app.post('/api/auth/send-passcode', async (req, res) => {
             `Your 6-digit login passcode is: ${passcode}. It expires in 10 minutes.`,
             `<div style="font-family:sans-serif;padding:20px;max-width:450px;border:1px solid #e1e4e8;border-radius:6px;">
                 <h3 style="color:#0070ad;">Travel Expense Splitter</h3>
-                <p>Hello ${user.firstName},</p>
+                <p>Hello${user?.firstName ? ' ' + user.firstName : ''},</p>
                 <p>Your 6-digit login passcode is:</p>
                 <div style="font-size:28px;letter-spacing:6px;text-align:center;font-weight:bold;background:#f2f4f8;padding:12px;border-radius:4px;margin:15px 0;">
                     ${passcode}
@@ -325,24 +348,32 @@ app.post('/api/auth/verify-passcode', (req, res) => {
     const { email, passcode } = req.body;
     const cleanEmail = (email || '').trim().toLowerCase();
 
-    const db = loadData();
-    const record = (db.otps || {})[cleanEmail];
+    const challenge = req.session.loginChallenge;
+    if (!challenge) {
+        return res.status(400).json({ error: 'No active login session. Please request a new passcode.' });
+    }
 
-    if (!record || record.code !== (passcode || '').trim() || Date.now() > record.expires) {
+    const payload = verifySignedToken(challenge);
+    if (!payload || payload.email !== cleanEmail || payload.code !== (passcode || '').trim()) {
         return res.status(400).json({ error: 'Invalid or expired 6-digit passcode.' });
     }
 
-    delete db.otps[cleanEmail];
-    saveData(db);
+    req.session.loginChallenge = null;
 
+    const db = loadData();
     touchUserActivity(cleanEmail);
 
-    const user = db.users[cleanEmail];
+    const user = (db.users || {})[cleanEmail] || {
+        name: cleanEmail.split('@')[0],
+        email: cleanEmail,
+        isVerified: true
+    };
+
     req.session.user = { 
         email: user.email, 
         name: user.name, 
-        firstName: user.firstName, 
-        lastName: user.lastName,
+        firstName: user.firstName || user.name, 
+        lastName: user.lastName || '',
         isAdmin: user.email.toLowerCase() === ADMIN_EMAIL 
     };
     res.json({ success: true, user: req.session.user });
@@ -592,16 +623,13 @@ async function executeInactivityJob() {
         const lastActive = user.lastActiveAt ? new Date(user.lastActiveAt).getTime() : new Date(user.createdAt).getTime();
         const diff = now - lastActive;
 
-        // Condition 1: > 2 Months Inactive (Delete User)
         if (diff >= TWO_MONTHS_MS) {
             delete db.users[email];
             Object.values(db.trips || {}).forEach(trip => {
                 trip.members = trip.members.filter(m => m.email.toLowerCase() !== email.toLowerCase());
             });
             deleted.push(email);
-        }
-        // Condition 2: > 1 Month Inactive (Send warning email once)
-        else if (diff >= ONE_MONTH_MS && !user.inactivityWarningSent) {
+        } else if (diff >= ONE_MONTH_MS && !user.inactivityWarningSent) {
             user.inactivityWarningSent = true;
             warned.push(email);
 
